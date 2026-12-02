@@ -8,19 +8,19 @@ No account. The extension has no server. Lookups go from your browser to those s
 
 ## Install
 
-1. Clone this repo:
+Download [releases/margin-1.0.0-mv3.zip](releases/margin-1.0.0-mv3.zip), or clone this repo. The zip is the Manifest V3 package: `manifest.json` is at the root, which is what a Chrome Web Store upload expects. Unzip it into its own folder. If you clone instead, that folder is this one.
 
-   ```bash
-   git clone https://github.com/abhieq31/margin.git
-   cd margin
-   ```
+```bash
+git clone https://github.com/abhieq31/margin.git
+cd margin
+```
 
-   Icons are already in `icons/`. If they are missing, `node tools/write-icons.mjs` writes them. Node is not needed for anything else.
+Icons are already in `icons/`. If they are missing, `node tools/write-icons.mjs` writes them. Node is not needed for anything else.
 
-2. Open `brave://extensions` (or `chrome://extensions`).
-3. Turn on **Developer mode**.
-4. **Load unpacked** and choose this folder.
-5. Select text on any normal web page and press **Alt+Shift+M**.
+1. Open `brave://extensions` (or `chrome://extensions`).
+2. Turn on **Developer mode**.
+3. **Load unpacked** and choose the folder that contains `manifest.json`.
+4. Select text on any normal web page and press **Alt+Shift+M**.
 
 You can also right-click the selection and choose **Look up in Margin**, or click the small Margin chip that appears beside a selection. The chip can be turned off in settings. Clicking the toolbar icon opens the panel too.
 
