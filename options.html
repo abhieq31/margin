@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Margin settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main>
+      <p class="mark"><i></i> MARGIN</p>
+      <h1>Settings</h1>
+      <p class="lede">Search, the dictionary, Wikipedia, and translation work with nothing stored here. A key is only for the optional margin note.</p>
+
+      <section>
+        <h2>While you read</h2>
+        <label class="check"><input id="chip" type="checkbox" checked /> Show the Margin chip when text is selected</label>
+        <p class="hint" id="shortcut">Shortcut: Alt+Shift+M</p>
+        <p class="hint">If that combination is already taken, change it at <span id="shortcuts">brave://extensions/shortcuts</span> or chrome://extensions/shortcuts.</p>
+      </section>
+
+      <section>
+        <h2>Optional explanation</h2>
+        <p class="hint">Any OpenAI-compatible API. For xAI use the base below and the model grok-4.5. The key stays in this browser.</p>
+        <label>API base <input id="base" type="url" placeholder="https://api.x.ai/v1" /></label>
+        <label>Model <input id="model" type="text" placeholder="grok-4.5" /></label>
+        <label>API key <input id="key" type="password" placeholder="Paste a key to replace the saved one" autocomplete="off" /></label>
+        <p class="hint" id="key-state"></p>
+        <div class="row">
+          <button id="save" type="button">Save</button>
+          <button id="clear" type="button" class="quiet">Remove key</button>
+        </div>
+        <p class="status" id="status" role="status"></p>
+      </section>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>
