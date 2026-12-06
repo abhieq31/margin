@@ -1,0 +1,10 @@
+{
+  "name": "margin-extension",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Select text in Chrome or Brave and look it up in the side panel.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
