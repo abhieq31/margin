@@ -82,6 +82,15 @@ test("saving an API key requests permission before the first await", () => {
   assert.match(save, /permissions\.request/);
 });
 
+test("an empty lookup keeps the page that belongs to the passage", () => {
+  const panel = readFileSync(join(ROOT, "sidepanel.js"), "utf8");
+  const show = sliceBetween(panel, "async function show(payload)", "state.text = text");
+  const empty = show.indexOf("if (!text)");
+  assert.ok(empty !== -1);
+  assert.ok(empty < show.indexOf("state.page ="));
+  assert.ok(empty < show.indexOf("lookupAbort?.abort()"));
+});
+
 test("the selection chip does not cover the page", () => {
   const content = readFileSync(join(ROOT, "content.js"), "utf8");
   assert.match(content, /width: max-content/);

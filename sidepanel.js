@@ -693,11 +693,20 @@ function rememberCache(text, result) {
 async function show(payload) {
   if (payload?.ts && payload.ts === activeTs) return;
   activeTs = payload?.ts || Date.now();
+  const text = (payload?.text || "").replace(/\s+/g, " ").trim();
+  // No selection on this page: keep the passage, its page, and any lookup still in flight.
+  if (!text) {
+    const wasSaved = state.showSaved;
+    state.showSaved = false;
+    if (wasSaved) render();
+    announce(state.text ? "No selection on this page. Showing the last lookup." : "Select some text, then use the shortcut.");
+    return;
+  }
+
   const token = ++generation;
   lookupAbort?.abort();
   trAbort?.abort();
   explainAbort?.abort();
-  const text = (payload?.text || "").replace(/\s+/g, " ").trim();
   state.page = payload?.page || { title: "", url: "" };
   state.quoteOpen = false;
   state.manual = null;
@@ -706,14 +715,6 @@ async function show(payload) {
   state.explainError = "";
   state.showSaved = false;
   state.tab = "all";
-
-  if (!text) {
-    state.loading = false;
-    state.pending = { dictionary: false, wiki: false, web: false, translation: false };
-    render();
-    announce(state.text ? "No selection on this page. Showing the last lookup." : "Select some text, then use the shortcut.");
-    return;
-  }
 
   state.text = text;
   state.history = normalizeHistory([{ text, page: state.page }, ...state.history.filter((item) => item.text !== text)]);
