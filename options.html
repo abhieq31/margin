@@ -8,31 +8,33 @@
   </head>
   <body>
     <main>
-      <p class="mark"><i></i> MARGIN</p>
+      <p class="mark"><i aria-hidden="true"></i> MARGIN</p>
       <h1>Settings</h1>
       <p class="lede">Search, the dictionary, Wikipedia, and translation work with nothing stored here. A key is only for the optional margin note.</p>
 
-      <section>
-        <h2>While you read</h2>
+      <section aria-labelledby="reading-heading">
+        <h2 id="reading-heading">While you read</h2>
         <label class="check"><input id="chip" type="checkbox" checked /> Show the Margin chip when text is selected</label>
         <p class="hint" id="shortcut">Shortcut: Alt+Shift+M</p>
-        <p class="hint">If that combination is already taken, change it at <span id="shortcuts">brave://extensions/shortcuts</span> or chrome://extensions/shortcuts.</p>
+        <p class="hint" id="shortcut-help">If that combination is already taken, change it at chrome://extensions/shortcuts or brave://extensions/shortcuts.</p>
       </section>
 
-      <section>
-        <h2>Optional explanation</h2>
-        <p class="hint">Any OpenAI-compatible API. For xAI use the base below and the model grok-4.5. The key stays in this browser.</p>
-        <label>API base <input id="base" type="url" placeholder="https://api.x.ai/v1" /></label>
-        <label>Model <input id="model" type="text" placeholder="grok-4.5" /></label>
-        <label>API key <input id="key" type="password" placeholder="Paste a key to replace the saved one" autocomplete="off" /></label>
-        <p class="hint" id="key-state"></p>
-        <div class="row">
-          <button id="save" type="button">Save</button>
-          <button id="clear" type="button" class="quiet">Remove key</button>
-        </div>
+      <section aria-labelledby="explain-heading">
+        <h2 id="explain-heading">Optional explanation</h2>
+        <p class="hint" id="explain-help">Any OpenAI-compatible API. The placeholders are examples; use the model that provider documents. The key stays in this browser and is sent only to the https host you save.</p>
+        <form id="explain-form">
+          <label>API base <input id="base" type="url" inputmode="url" placeholder="https://api.x.ai/v1" autocomplete="off" spellcheck="false" aria-describedby="explain-help" /></label>
+          <label>Model <input id="model" type="text" placeholder="grok-4.5" autocomplete="off" spellcheck="false" /></label>
+          <label>API key <input id="key" type="password" placeholder="Paste a key to replace the saved one" autocomplete="off" spellcheck="false" /></label>
+          <p class="hint" id="key-state"></p>
+          <div class="row">
+            <button id="save" type="submit">Save</button>
+            <button id="clear" type="button" class="quiet">Remove key</button>
+          </div>
+        </form>
         <p class="status" id="status" role="status"></p>
       </section>
     </main>
-    <script src="options.js"></script>
+    <script type="module" src="options.js"></script>
   </body>
 </html>

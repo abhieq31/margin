@@ -1,67 +1,54 @@
 # Margin
 
-Select text in Brave or Chrome and look it up in the side panel. The page you are reading stays put.
+Select text and look it up in the side panel, so the page you are reading stays put.
 
-The usual path is select, right-click, Search, and a new tab. Margin puts the answer in the margin instead: a dictionary when the selection is one English word, an encyclopedia page when it is a name, web results when you want the open web, and translation between English, Hindi, and Gujarati. Pin a passage and it remembers the page it came from.
+A word opens a dictionary, a name opens Wikipedia, and the web is there when you want it. Hindi and Gujarati translate without an account. Nothing is sent to a Margin server, because there isn't one.
 
-No account. The extension has no server. Lookups go from your browser to those sources.
+![The Margin side panel, in the dark theme, after looking up the word margin](docs/sidepanel.png)
+
+The panel follows the system theme. The picture above is the dark one.
 
 ## Install
 
-Download [releases/margin-1.0.0-mv3.zip](releases/margin-1.0.0-mv3.zip), or clone this repo. The zip is the Manifest V3 package: `manifest.json` is at the root, which is what a Chrome Web Store upload expects. Unzip it into its own folder. If you clone instead, that folder is this one.
+Desktop Chrome or Brave, version 116 or newer. There is no store listing; load the extension locally.
 
-```bash
-git clone https://github.com/abhieq31/margin.git
-cd margin
-```
+1. Download [margin-1.1.0-mv3.zip](releases/margin-1.1.0-mv3.zip) and unzip it, or clone this repo. The zip has `manifest.json` at its root.
+2. Open `chrome://extensions` or `brave://extensions`.
+3. Turn on **Developer mode**, choose **Load unpacked**, and select the folder that contains `manifest.json`.
+4. Select text and press **Alt+Shift+M**.
 
-Icons are already in `icons/`. If they are missing, `node tools/write-icons.mjs` writes them. Node is not needed for anything else.
+You can also right-click the selection and choose **Look up in Margin**, click the toolbar icon, or use the small Margin chip beside a selection. Turn the chip off in settings. If the shortcut is taken, change it at `chrome://extensions/shortcuts` or `brave://extensions/shortcuts`.
 
-1. Open `brave://extensions` (or `chrome://extensions`).
-2. Turn on **Developer mode**.
-3. **Load unpacked** and choose the folder that contains `manifest.json`.
-4. Select text on any normal web page and press **Alt+Shift+M**.
+Icons are already in `icons/`. If they are missing, `node tools/write-icons.mjs` writes them.
 
-You can also right-click the selection and choose **Look up in Margin**, or click the small Margin chip that appears beside a selection. The chip can be turned off in settings. Clicking the toolbar icon opens the panel too.
+## How it works
 
-If Alt+Shift+M is already used, set another shortcut at `brave://extensions/shortcuts` or `chrome://extensions/shortcuts`.
+The shortcut, the right-click menu, the toolbar icon, and the chip open the browser side panel and pass it the selection. The panel asks these sources in parallel and shows each answer as it arrives:
 
-## What a lookup does
+- [Free Dictionary API](https://dictionaryapi.dev/) for one English word
+- Wikipedia, in English, Hindi, or Gujarati, following the script of the selection
+- DuckDuckGo for web results
+- [MyMemory](https://mymemory.translated.net/) for translation
 
-| Selection | What you get |
-| --- | --- |
-| One English word | Dictionary (meaning, part of speech, pronunciation when the source has it) |
-| A name or short phrase | Wikipedia summary, in English, Hindi, or Gujarati depending on the script |
-| Anything | DuckDuckGo results, opened only if you click one |
-| Another script | A translation into English, with Hindi and Gujarati available on the Translate tab |
+Pins stay in `chrome.storage.local` on that profile. Export them as Markdown from Pins. Lookup history for the session clears when the browser closes.
 
-Pins live in `chrome.storage.local` on that browser profile. Export them as Markdown from the Pins view. History of the current session stays in session storage and disappears when the browser closes.
+An optional margin note calls an OpenAI-compatible API only after you save a key in settings. The key stays on this machine and is sent only to the https host you name. The placeholders use `https://api.x.ai/v1` and a model name; set the model that provider currently documents. Dictionary, Wikipedia, web, and translation do not need a key.
 
-## Optional margin note
+## Limitations
 
-Settings can store an API base, a model name, and a key for a short explanation of the passage. Any OpenAI-compatible chat API works. For xAI, the base is `https://api.x.ai/v1` and a current model is `grok-4.5`. Margin asks for permission to call only that host. The key is not in this repository and is not sent anywhere except the host you set.
-
-Dictionary, Wikipedia, web, and translation do not need a key.
-
-## Privacy
-
-Margin does not run an account system and does not ship with analytics. A lookup sends the selected text to the source that can answer it:
-
-- `api.dictionaryapi.dev` for English definitions
-- `*.wikipedia.org` for encyclopedia pages
-- `api.duckduckgo.com` and `html.duckduckgo.com` for web results
-- `api.mymemory.translated.net` for translation
-- the API host you configure, only when you click Explain
-
-Restricted browser pages (the web store, some PDFs, `brave://` pages) cannot be read by the shortcut. Right-click still works on many of them, because the browser itself passes the selection.
+- The side panel is a desktop Chrome and Brave API. It is not available on mobile.
+- The dictionary is English, and only for a single word.
+- Wikipedia is skipped for long passages. Web search uses the first few words of a long selection.
+- Web results depend on DuckDuckGo's HTML page, which can change or refuse the request.
+- MyMemory is a public translator with a daily quota. Passages are cut at 450 characters.
+- The shortcut cannot read the Chrome Web Store, browser settings, or some PDFs. Right-click still works on many of those, because the browser passes the selection.
+- The chip does not appear on `chrome://` pages.
 
 ## Permissions
 
-- **sidePanel** opens the browser side panel on the right
-- **contextMenus** adds Look up in Margin
-- **storage** keeps pins, the chip setting, and an optional key
-- **activeTab** and **scripting** read the current selection when you press the shortcut
-- **host permissions** are limited to the sources above
+Install asks for the side panel, a context menu, storage, the active tab, and scripting, so the shortcut can read the selection. Host access is limited to the dictionary, Wikipedia, DuckDuckGo, and MyMemory.
+
+Saving your own API address asks for that one https origin. It is not granted at install.
 
 ## License
 

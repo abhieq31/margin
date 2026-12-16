@@ -1,3 +1,5 @@
+import { DEFAULT_MODEL, parseApiBase } from "./lib/settings.js";
+
 const chip = document.querySelector("#chip");
 const base = document.querySelector("#base");
 const model = document.querySelector("#model");
@@ -36,38 +38,49 @@ chip.addEventListener("change", async () => {
   say(chip.checked ? "The chip will show on selection." : "The chip is hidden. The shortcut and right-click still work.");
 });
 
-document.querySelector("#save").addEventListener("click", async () => {
-  const baseUrl = base.value.trim() || "https://api.x.ai/v1";
-  const modelName = model.value.trim() || "grok-4.5";
+async function onSave(event) {
+  event.preventDefault();
+  const modelName = model.value.trim() || DEFAULT_MODEL;
   const apiKey = key.value.trim() || savedKey;
+  const parsed = apiKey ? parseApiBase(base.value.trim()) : null;
+  if (parsed?.error) {
+    say(parsed.error);
+    return;
+  }
+  const grant = parsed ? chrome.permissions.request({ origins: [`${parsed.origin}/*`] }) : null;
   await chrome.storage.local.set({ marginSettings: { showChip: chip.checked } });
   if (!apiKey) {
     say("Saved the chip setting. No explanation key stored.");
     return;
   }
-  let origin = "";
-  try {
-    origin = new URL(baseUrl).origin;
-  } catch {
-    say("That API address is not a URL.");
-    return;
-  }
-  const granted = await chrome.permissions.request({ origins: [`${origin}/*`] });
+  const granted = await grant;
   if (!granted) {
     say("Permission for that host was denied.");
     return;
   }
   await chrome.storage.local.set({
-    marginExplain: { baseUrl, model: modelName, apiKey },
+    marginExplain: { baseUrl: parsed.baseUrl, model: modelName, apiKey },
   });
   savedKey = apiKey;
   key.value = "";
+  base.value = parsed.baseUrl;
+  model.value = modelName;
   keyState.textContent = "A key is already saved on this machine. Leave the field blank to keep it.";
   say("Saved on this machine only.");
-});
+}
+
+document.querySelector("#explain-form").addEventListener("submit", onSave);
 
 document.querySelector("#clear").addEventListener("click", async () => {
+  const data = await chrome.storage.local.get("marginExplain");
+  let origin = "";
+  try {
+    origin = data.marginExplain?.baseUrl ? new URL(data.marginExplain.baseUrl).origin : "";
+  } catch {
+    origin = "";
+  }
   await chrome.storage.local.remove("marginExplain");
+  if (origin) chrome.permissions.remove({ origins: [`${origin}/*`] }).catch(() => {});
   savedKey = "";
   key.value = "";
   keyState.textContent = "";

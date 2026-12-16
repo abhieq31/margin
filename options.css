@@ -2,17 +2,36 @@
   color-scheme: light;
   --ink: #1a1612;
   --paper: #f3eee6;
+  --ivory: #f6f1e8;
+  --bg: var(--paper);
+  --fg: var(--ink);
   --brass: #8a5a22;
-  --quiet: rgba(26, 22, 18, 0.68);
-  --line: rgba(26, 22, 18, 0.14);
+  --quiet: #5c534a;
+  --line: rgba(26, 22, 18, 0.16);
+  --button-bg: var(--ink);
+  --button-fg: var(--ivory);
   --serif: "Iowan Old Style", Palatino, Georgia, serif;
   --sans: "Avenir Next", "Segoe UI", system-ui, sans-serif;
 }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: var(--ink);
+    --fg: var(--ivory);
+    --brass: #e0b56a;
+    --quiet: #c4b6a4;
+    --line: rgba(246, 241, 232, 0.18);
+    --button-bg: var(--ivory);
+    --button-fg: var(--ink);
+  }
+}
+
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  background: var(--paper);
-  color: var(--ink);
+  background: var(--bg);
+  color: var(--fg);
   font-family: var(--sans);
   line-height: 1.45;
 }
@@ -38,21 +57,31 @@ input[type="url"], input[type="text"], input[type="password"] {
   min-height: 44px;
   padding: 0 12px;
   border: 1px solid var(--line);
+  border-radius: 0;
   background: transparent;
   color: inherit;
   font: inherit;
 }
 .check { display: flex; gap: 10px; align-items: center; min-height: 44px; }
 .hint, .status { color: var(--quiet); font-size: 13px; }
-.row { display: flex; gap: 8px; margin-top: 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 button {
   min-height: 44px;
   padding: 0 16px;
-  background: var(--ink);
-  color: #f6f1e8;
+  background: var(--button-bg);
+  color: var(--button-fg);
   border: 0;
   font: inherit;
   cursor: pointer;
 }
-button.quiet { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+button.quiet { background: transparent; color: var(--fg); border: 1px solid var(--line); }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+
+@media (max-width: 480px) {
+  main { padding: 24px 16px 48px; }
+  h1 { font-size: 32px; }
+}
+
+@media (forced-colors: active) {
+  button, input { border: 1px solid ButtonText; }
+}

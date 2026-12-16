@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Margin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "minimum_chrome_version": "116",
   "description": "Select text and look it up in the side panel. The page you are reading stays put.",
   "permissions": ["sidePanel", "contextMenus", "storage", "activeTab", "scripting"],
@@ -45,8 +45,9 @@
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
-      "run_at": "document_idle"
+      "js": ["lib/read-selection.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
     }
   ],
   "options_ui": {

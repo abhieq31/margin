@@ -1,4 +1,6 @@
-import { LANG, gather, translate } from "./lib/lookup.js";
+import { LANG, domainOf, gather, planLookup, scriptOf, translate, safeHttpUrl } from "./lib/lookup.js";
+import { normalizeHistory, notesToMarkdown } from "./lib/notes.js";
+import { DEFAULT_MODEL, parseApiBase } from "./lib/settings.js";
 
 const app = document.querySelector("#app");
 const state = {
@@ -6,6 +8,7 @@ const state = {
   page: { title: "", url: "" },
   tab: "all",
   loading: false,
+  pending: { dictionary: false, wiki: false, web: false, translation: false },
   result: null,
   error: "",
   saved: [],
@@ -15,12 +18,28 @@ const state = {
   lang: "en",
   manual: null,
   trLoading: false,
+  trError: "",
   explain: null,
   explainError: "",
   explainLoading: false,
   explainConfig: null,
   shortcut: "Alt+Shift+M",
 };
+
+const cache = new Map();
+const CACHE_MS = 10 * 60 * 1000;
+let activeTs = 0;
+let generation = 0;
+let lookupAbort = null;
+let trAbort = null;
+let trToken = 0;
+let explainAbort = null;
+let explainToken = 0;
+let pronunciation = null;
+
+function hasExtensionApis() {
+  return typeof chrome !== "undefined" && !!chrome.storage?.local && !!chrome.storage?.session;
+}
 
 function el(tag, attrs, ...kids) {
   const node = document.createElement(tag);
@@ -38,12 +57,67 @@ function el(tag, attrs, ...kids) {
   return node;
 }
 
-function render() {
+function announce(text) {
+  const node = document.querySelector("#status");
+  if (!node || !text || node.textContent === text) return;
+  node.textContent = text;
+}
+
+function pendingAny() {
+  return Object.values(state.pending).some(Boolean);
+}
+
+function hasResult(result) {
+  return !!(
+    result &&
+    (result.dictionary ||
+      result.wiki ||
+      result.wikiHits?.length ||
+      result.abstract ||
+      result.translation ||
+      result.web?.length)
+  );
+}
+
+function summary(result) {
+  if (!hasResult(result)) return "Nothing useful came back.";
+  const parts = [];
+  if (result.dictionary) parts.push("a definition");
+  if (result.wiki || result.wikiHits?.length) parts.push(result.wiki ? "a Wikipedia summary" : "Wikipedia pages");
+  if (result.translation?.text) parts.push("a translation");
+  if (result.web?.length) parts.push(`${result.web.length} web ${result.web.length === 1 ? "result" : "results"}`);
+  if (parts.length === 1) return `Found ${parts[0]}.`;
+  return `Found ${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}.`;
+}
+
+function pendingHint() {
+  const labels = [];
+  if (state.pending.dictionary) labels.push("the dictionary");
+  if (state.pending.wiki) labels.push("Wikipedia");
+  if (state.pending.web) labels.push("the web");
+  if (state.pending.translation) labels.push("translation");
+  if (!labels.length) return null;
+  const phrase = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
+  return el("p", { class: "hint" }, `Still checking ${phrase}.`);
+}
+
+// Replacing the tree on each update would drop keyboard focus. data-k puts it back.
+function render(focusKey, options = {}) {
+  const current = document.activeElement;
+  const key =
+    focusKey === undefined ? (current && app.contains(current) ? current.getAttribute("data-k") : null) : focusKey;
   const scroller = app.querySelector(".scroll");
   const top = scroller ? scroller.scrollTop : 0;
   app.replaceChildren(shell());
   const next = app.querySelector(".scroll");
-  if (next) next.scrollTop = top;
+  if (next && !options.resetScroll) next.scrollTop = top;
+  if (!key) return;
+  try {
+    const node = app.querySelector(`[data-k="${CSS.escape(key)}"]`);
+    if (node && typeof node.focus === "function") node.focus({ preventScroll: true });
+  } catch {
+    /* focus is a convenience */
+  }
 }
 
 function shell() {
@@ -53,23 +127,20 @@ function shell() {
     el(
       "header",
       { class: "top" },
-      el("div", { class: "mark" }, el("i"), "MARGIN"),
+      el("div", { class: "mark" }, el("i", { "aria-hidden": "true" }), "MARGIN"),
       el(
-        "div",
-        {},
-        el(
-          "button",
-          {
-            class: "icon-btn",
-            type: "button",
-            "aria-pressed": state.showSaved ? "true" : "false",
-            onClick: () => {
-              state.showSaved = !state.showSaved;
-              render();
-            },
+        "button",
+        {
+          class: "icon-btn",
+          type: "button",
+          "data-k": "pins",
+          "aria-pressed": state.showSaved ? "true" : "false",
+          onClick: () => {
+            state.showSaved = !state.showSaved;
+            render("pins", { resetScroll: true });
           },
-          state.showSaved ? "Back" : `Pins${state.saved.length ? ` ${state.saved.length}` : ""}`,
-        ),
+        },
+        state.showSaved ? "Back" : `Pins${state.saved.length ? ` ${state.saved.length}` : ""}`,
       ),
     ),
     state.showSaved ? savedView() : lookupView(),
@@ -79,67 +150,91 @@ function shell() {
 function lookupView() {
   if (!state.text) {
     return el(
-      "div",
+      "main",
       { class: "scroll" },
       el("p", { class: "empty" }, "Select a passage, then press ", el("kbd", {}, state.shortcut), "."),
       el(
         "p",
         { class: "hint" },
-        "Or right-click the selection and choose Look up in Margin. The page stays where it is.",
+        "Or right-click the selection, click the toolbar icon, or use the Margin chip. The page stays where it is.",
       ),
-      el("p", { class: "privacy" }, "Lookups go from this browser straight to the dictionary, Wikipedia, DuckDuckGo, and the translator. Margin has no account and no server."),
+      el(
+        "p",
+        { class: "privacy" },
+        "Lookups go from this browser to the dictionary, Wikipedia, DuckDuckGo, and the translator. Margin has no account and no server.",
+      ),
     );
   }
   return el(
     "div",
     { class: "fill" },
     quoteBlock(),
+    tabList(),
     el(
       "div",
-      { class: "tabs", role: "tablist" },
-      ...["all", "define", "know", "web", "translate"].map((id) =>
-        el(
-          "button",
-          {
-            class: "tab",
-            type: "button",
-            role: "tab",
-            "aria-selected": state.tab === id ? "true" : "false",
-            onClick: () => {
-              state.tab = id;
-              state.showSaved = false;
-              render();
-              if (id === "translate") loadTranslation(state.lang);
-            },
-          },
-          label(id),
-        ),
-      ),
+      {
+        class: "scroll",
+        id: "panel",
+        role: "tabpanel",
+        "aria-labelledby": `tab-${state.tab}`,
+        "aria-busy": pendingAny() || state.loading ? "true" : "false",
+      },
+      ...body(),
     ),
-    el("div", { class: "scroll" }, ...body()),
     trail(),
   );
 }
 
-function label(id) {
-  return { all: "All", define: "Define", know: "Know", web: "Web", translate: "Translate" }[id];
+function tabList() {
+  return el(
+    "div",
+    { class: "tabs", role: "tablist", "aria-label": "Sources" },
+    ...["all", "define", "wiki", "web", "translate"].map((id) =>
+      el(
+        "button",
+        {
+          class: "tab",
+          type: "button",
+          id: `tab-${id}`,
+          "data-k": `tab-${id}`,
+          role: "tab",
+          "aria-selected": state.tab === id ? "true" : "false",
+          "aria-controls": "panel",
+          tabindex: state.tab === id ? "0" : "-1",
+          onClick: () => {
+            const changed = state.tab !== id;
+            state.tab = id;
+            render(`tab-${id}`, { resetScroll: changed });
+            if (id === "translate") loadTranslation(state.lang);
+          },
+        },
+        { all: "All", define: "Define", wiki: "Wiki", web: "Web", translate: "Translate" }[id],
+      ),
+    ),
+  );
 }
 
 function quoteBlock() {
   const long = state.text.length > 180;
   return el(
     "div",
-    { class: "quote-wrap" },
-    el("blockquote", { class: state.quoteOpen ? "quote open" : "quote" }, state.text),
+    { class: "quote-wrap", tabindex: "-1", "data-k": "quote" },
+    el(
+      "blockquote",
+      { class: state.quoteOpen ? "quote open" : "quote", lang: scriptOf(state.text) },
+      state.text,
+    ),
     long
       ? el(
           "button",
           {
             class: "more",
             type: "button",
+            "data-k": "quote-more",
+            "aria-expanded": state.quoteOpen ? "true" : "false",
             onClick: () => {
               state.quoteOpen = !state.quoteOpen;
-              render();
+              render("quote-more");
             },
           },
           state.quoteOpen ? "Show less" : "Show the rest",
@@ -152,24 +247,33 @@ function quoteBlock() {
       " · ",
       el(
         "button",
-        { class: "more", type: "button", onClick: togglePin },
+        {
+          class: "more",
+          type: "button",
+          "data-k": "pin",
+          "aria-pressed": pinned() ? "true" : "false",
+          onClick: togglePin,
+        },
         pinned() ? "Pinned" : "Pin this",
       ),
     ),
   );
 }
 
+function samePin(note) {
+  return note.text === state.text && note.url === state.page.url;
+}
+
 function pinned() {
-  return state.saved.some((note) => note.text === state.text && note.url === state.page.url);
+  return state.saved.some(samePin);
 }
 
 function togglePin() {
-  if (pinned()) {
-    state.saved = state.saved.filter((note) => !(note.text === state.text && note.url === state.page.url));
-  } else {
+  if (pinned()) state.saved = state.saved.filter((note) => !samePin(note));
+  else {
     state.saved = [
       {
-        id: crypto.randomUUID(),
+        id: globalThis.crypto?.randomUUID?.() || `pin-${Date.now()}`,
         text: state.text,
         title: state.page.title,
         url: state.page.url,
@@ -178,43 +282,57 @@ function togglePin() {
       ...state.saved,
     ].slice(0, 200);
   }
-  chrome.storage.local.set({ marginSaved: state.saved });
-  render();
+  if (hasExtensionApis()) chrome.storage.local.set({ marginSaved: state.saved });
+  render("pin");
 }
 
 function body() {
-  if (state.loading) return [el("div", { class: "beam", aria: null }, el("span")), el("p", { class: "hint" }, "Looking that up…")];
-  if (state.error) return [el("p", { class: "empty" }, state.error)];
-  const result = state.result;
-  if (!result) return [el("p", { class: "hint" }, "Nothing yet.")];
-  if (state.tab === "all") return allTab(result);
-  if (state.tab === "define") return defineTab(result, true);
-  if (state.tab === "know") return knowTab(result, true);
-  if (state.tab === "web") return webTab(result, true);
-  return translateTab(result);
+  let nodes;
+  if (state.loading && !state.result) {
+    nodes = [el("div", { class: "beam", "aria-hidden": "true" }, el("span")), el("p", { class: "hint" }, "Looking that up.")];
+  } else if (!state.result && state.error) nodes = [el("p", { class: "empty" }, state.error)];
+  else if (state.tab === "all") nodes = allTab(state.result);
+  else if (state.tab === "define") nodes = defineTab(state.result, true);
+  else if (state.tab === "wiki") nodes = wikiTab(state.result, true);
+  else if (state.tab === "web") nodes = webTab(state.result, true);
+  else nodes = translateTab();
+  const hint = state.tab === "all" ? pendingHint() : null;
+  if (hint) nodes.push(hint);
+  return nodes;
 }
 
 function allTab(result) {
   const nodes = [];
+  if (!result) return [el("p", { class: "hint" }, "Nothing yet.")];
   if (result.translation?.text) nodes.push(translationCard(result.translation));
   nodes.push(...defineTab(result, false));
-  nodes.push(...knowTab(result, false));
+  nodes.push(...wikiTab(result, false));
   if (!result.wiki && result.abstract) nodes.push(abstractCard(result.abstract));
-  const has =
-    result.translation || result.dictionary || result.wiki || result.abstract || result.web?.length;
-  if (!has) nodes.push(el("p", { class: "hint" }, "Nothing useful came back for that selection."));
+  if (!hasResult(result) && !pendingAny()) {
+    nodes.push(el("p", { class: "hint" }, state.error || "Nothing useful came back for that selection."));
+  }
   nodes.push(...webTab(result, false).slice(0, 3));
   nodes.push(explainBlock());
   return nodes;
 }
 
 function defineTab(result, empty) {
-  const dict = result.dictionary;
-  if (!dict) return empty ? [el("p", { class: "hint" }, "No dictionary entry. A single English word works best here.")] : [];
+  if (state.pending.dictionary) return [el("p", { class: "hint" }, "Checking the dictionary.")];
+  const dict = result?.dictionary;
+  if (!dict) {
+    if (!empty) return [];
+    return [
+      el(
+        "p",
+        { class: "hint" },
+        result?.skipped?.dictionary ? "The dictionary is for one English word." : "No dictionary entry for that word.",
+      ),
+    ];
+  }
   return [
     el(
       "article",
-      { class: "card" },
+      { class: "card", lang: "en" },
       el("h2", {}, dict.word, dict.phonetic ? el("span", { class: "phonetic" }, dict.phonetic) : null),
       ...dict.meanings.map((meaning) =>
         el(
@@ -231,9 +349,11 @@ function defineTab(result, empty) {
             {
               class: "play",
               type: "button",
+              "data-k": "play",
               onClick: () => {
-                const audio = new Audio(dict.audio);
-                audio.play().catch(() => {});
+                pronunciation?.pause();
+                pronunciation = new Audio(dict.audio);
+                pronunciation.play().catch(() => {});
               },
             },
             "Play pronunciation",
@@ -243,25 +363,37 @@ function defineTab(result, empty) {
   ];
 }
 
-function knowTab(result, empty) {
+function wikiTab(result, empty) {
+  if (state.pending.wiki) return [el("p", { class: "hint" }, "Checking Wikipedia.")];
   const nodes = [];
-  if (result.wiki) {
+  if (result?.wiki) {
     nodes.push(
       el(
         "article",
         { class: "card" },
-        el("h2", {}, result.wiki.title),
+        el("h2", { lang: result.wiki.lang || "en" }, result.wiki.title),
         result.wiki.description ? el("p", { class: "hint" }, result.wiki.description) : null,
-        el("p", { class: "lede" }, result.wiki.extract),
-        el("a", { class: "source", href: result.wiki.url, target: "_blank", rel: "noreferrer" }, "Wikipedia"),
+        el("p", { class: "lede", lang: result.wiki.lang || "en" }, result.wiki.extract),
+        newTab(result.wiki.url, "source", "Wikipedia"),
       ),
     );
   }
-  for (const hit of result.wikiHits || []) {
-    if (result.wiki && hit.title === result.wiki.title) continue;
-    nodes.push(linkRow(hit));
+  for (const hit of result?.wikiHits || []) {
+    if (result?.wiki && hit.title === result.wiki.title) continue;
+    const row = linkRow(hit);
+    if (row) nodes.push(row);
   }
-  if (!nodes.length && empty) nodes.push(el("p", { class: "hint" }, "No encyclopedia page matched this closely."));
+  if (!nodes.length && empty) {
+    nodes.push(
+      el(
+        "p",
+        { class: "hint" },
+        result?.skipped?.wiki
+          ? "Wikipedia is for a name or a short phrase."
+          : "No encyclopedia page matched this closely.",
+      ),
+    );
+  }
   return nodes;
 }
 
@@ -270,24 +402,47 @@ function abstractCard(text) {
 }
 
 function webTab(result, empty) {
-  if (!result.web?.length) {
-    return empty ? [el("p", { class: "hint" }, "No web results. The other tabs may still have it.")] : [];
-  }
-  return result.web.map((item) => linkRow(item));
+  if (state.pending.web) return empty ? [el("p", { class: "hint" }, "Checking the web.")] : [];
+  const rows = (result?.web || []).map((item) => linkRow(item)).filter(Boolean);
+  if (!rows.length) return empty ? [el("p", { class: "hint" }, "No web results. The other tabs may still have it.")] : [];
+  return rows;
+}
+
+function newTab(href, className, ...kids) {
+  const url = safeHttpUrl(href);
+  if (!url) return null;
+  return el(
+    "a",
+    {
+      class: className,
+      href: url,
+      target: "_blank",
+      rel: "noopener noreferrer",
+      "data-k": `link-${url}`,
+    },
+    ...kids,
+    el("span", { class: "sr" }, " (opens in a new tab)"),
+  );
+}
+
+function sourceLabel(item) {
+  const domain = item.domain || domainOf(item.url);
+  if (domain.endsWith("wikipedia.org")) return "Wikipedia";
+  return domain || "Open";
 }
 
 function linkRow(item) {
-  return el(
-    "a",
-    { class: "row", href: item.url, target: "_blank", rel: "noreferrer" },
-    el("p", { class: "domain" }, item.domain || "Open"),
+  return newTab(
+    item.url,
+    "row",
+    el("p", { class: "domain" }, sourceLabel(item)),
     el("h3", {}, item.title),
     item.snippet || item.excerpt ? el("p", { class: "snippet" }, item.snippet || item.excerpt) : null,
   );
 }
 
-function translateTab(result) {
-  const current = state.manual || result.translation;
+function translateTab() {
+  const current = state.manual || (state.result?.translation?.to === state.lang ? state.result.translation : null);
   return [
     el(
       "div",
@@ -298,11 +453,12 @@ function translateTab(result) {
           {
             class: "lang",
             type: "button",
+            "data-k": `lang-${code}`,
             "aria-pressed": state.lang === code ? "true" : "false",
             onClick: () => {
               state.lang = code;
               state.manual = null;
-              render();
+              render(`lang-${code}`);
               loadTranslation(code);
             },
           },
@@ -310,8 +466,10 @@ function translateTab(result) {
         ),
       ),
     ),
-    state.trLoading ? el("p", { class: "hint" }, "Translating…") : null,
-    current ? translationCard(current) : el("p", { class: "hint" }, "Pick a language."),
+    state.trLoading ? el("p", { class: "hint" }, "Translating.") : null,
+    !state.trLoading && state.trError ? el("p", { class: "empty", role: "status" }, state.trError) : null,
+    current && !state.trError ? translationCard(current) : null,
+    !state.trLoading && !state.trError && !current ? el("p", { class: "hint" }, "Pick a language.") : null,
   ];
 }
 
@@ -319,8 +477,12 @@ function translationCard(tr) {
   return el(
     "article",
     { class: "card" },
-    el("p", { class: "pos" }, tr.same ? "Already in this language" : `${LANG[tr.from] || tr.from} to ${LANG[tr.to] || tr.to}`),
-    el("p", { class: "translation" }, tr.text),
+    el(
+      "p",
+      { class: "pos" },
+      tr.same ? "Already in this language" : `${LANG[tr.from] || tr.from} to ${LANG[tr.to] || tr.to}`,
+    ),
+    el("p", { class: "translation", lang: tr.to || "en" }, tr.text),
   );
 }
 
@@ -328,16 +490,21 @@ function explainBlock() {
   if (!state.explainConfig?.apiKey) {
     return el(
       "button",
-      { class: "ghost", type: "button", onClick: () => chrome.runtime.openOptionsPage() },
-      "Add your own key in settings if you want a short margin note. Search works without it.",
+      {
+        class: "ghost",
+        type: "button",
+        "data-k": "explain-settings",
+        onClick: () => chrome.runtime.openOptionsPage(),
+      },
+      "Add a key in settings for a short margin note. Search works without it.",
     );
   }
-  if (state.explainLoading) return el("p", { class: "hint" }, "Writing the note…");
-  if (state.explainError) return el("p", { class: "hint" }, state.explainError);
+  if (state.explainLoading) return el("p", { class: "hint" }, "Writing the note.");
+  if (state.explainError) return el("p", { class: "hint", role: "status" }, state.explainError);
   if (state.explain) return el("p", { class: "explain" }, state.explain);
   return el(
     "button",
-    { class: "ghost", type: "button", onClick: explain },
+    { class: "ghost", type: "button", "data-k": "explain", onClick: explain },
     "Explain this in the margin",
   );
 }
@@ -345,26 +512,30 @@ function explainBlock() {
 async function explain() {
   const cfg = state.explainConfig;
   if (!cfg?.apiKey || !state.text) return;
+  const token = ++explainToken;
+  explainAbort?.abort();
+  explainAbort = new AbortController();
   state.explainLoading = true;
   state.explainError = "";
-  render();
+  render("explain");
   try {
-    const base = String(cfg.baseUrl || "https://api.x.ai/v1").replace(/\/$/, "");
-    const res = await fetch(`${base}/chat/completions`, {
+    const parsed = parseApiBase(cfg.baseUrl || "");
+    if (parsed.error) throw new Error(parsed.error);
+    const res = await fetch(`${parsed.baseUrl}/chat/completions`, {
       method: "POST",
+      signal: explainAbort.signal,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${cfg.apiKey}`,
       },
       body: JSON.stringify({
-        model: cfg.model || "grok-4.5",
+        model: cfg.model || DEFAULT_MODEL,
         max_tokens: 180,
         temperature: 0.3,
         messages: [
           {
             role: "system",
-            content:
-              "You write margin notes. 3 to 5 short sentences, plain words, define jargon, no preamble, no bullet list.",
+            content: "You write margin notes. 3 to 5 short sentences, plain words, define jargon, no preamble, no bullet list.",
           },
           { role: "user", content: state.text.slice(0, 1200) },
         ],
@@ -372,43 +543,71 @@ async function explain() {
     });
     if (!res.ok) throw new Error(`The model returned ${res.status}`);
     const data = await res.json();
+    if (token !== explainToken) return;
     state.explain = data.choices?.[0]?.message?.content?.trim() || "No note came back.";
   } catch (error) {
+    if (token !== explainToken || error?.name === "AbortError") return;
     state.explainError = error instanceof Error ? error.message : "Could not write the note.";
   } finally {
-    state.explainLoading = false;
-    render();
+    if (token === explainToken) {
+      state.explainLoading = false;
+      render("explain");
+    }
   }
 }
 
 async function loadTranslation(to) {
   if (!state.text) return;
+  if (state.manual?.to === to && !state.trError) return;
+  if (!state.manual && state.result?.translation?.to === to) {
+    state.manual = state.result.translation;
+    state.trError = "";
+    render("tab-translate");
+    return;
+  }
+  const token = ++trToken;
+  trAbort?.abort();
+  trAbort = new AbortController();
+  state.lang = to;
   state.trLoading = true;
-  render();
+  state.trError = "";
+  render("tab-translate");
   try {
-    state.manual = await translate(state.text, to);
-  } catch {
+    const value = await translate(state.text, to, trAbort.signal);
+    if (token !== trToken) return;
+    state.manual = value;
+    state.trError = "";
+  } catch (error) {
+    if (token !== trToken || error?.name === "AbortError") return;
     state.manual = null;
-    state.error = "";
+    state.trError = "The translator didn't answer.";
   } finally {
-    state.trLoading = false;
-    render();
+    if (token === trToken) {
+      state.trLoading = false;
+      render("tab-translate");
+    }
   }
 }
 
 function trail() {
-  if (!state.history.length) return el("footer", { class: "foot" }, el("p", { class: "privacy" }, "Direct from this browser. No Margin server."));
+  if (!state.history.length) {
+    return el("footer", { class: "foot" }, el("p", { class: "privacy" }, "Direct from this browser. No Margin server."));
+  }
   return el(
     "footer",
     { class: "foot" },
     el(
       "div",
       { class: "trail" },
-      ...state.history.map((item) =>
+      ...state.history.map((item, index) =>
         el(
           "button",
-          { type: "button", onClick: () => show({ text: item, page: state.page, ts: Date.now() }) },
-          item,
+          {
+            type: "button",
+            "data-k": `history-${index}`,
+            onClick: () => show({ text: item.text, page: item.page, ts: Date.now(), fresh: false }),
+          },
+          item.text,
         ),
       ),
     ),
@@ -419,17 +618,17 @@ function savedView() {
   const kids = [
     el(
       "div",
-      { class: "top" },
+      { class: "saved-head" },
       el("p", { class: "hint" }, "Pinned passages stay on this machine."),
       state.saved.length
-        ? el("button", { class: "icon-btn", type: "button", onClick: exportNotes }, "Export")
+        ? el("button", { class: "icon-btn", type: "button", "data-k": "export", onClick: exportNotes }, "Export")
         : null,
     ),
   ];
   if (!state.saved.length) {
     kids.push(el("p", { class: "empty" }, "Nothing pinned yet. A pin keeps the passage with the page it came from."));
   }
-  for (const note of state.saved) {
+  state.saved.forEach((note, index) => {
     kids.push(
       el(
         "article",
@@ -443,22 +642,24 @@ function savedView() {
             {
               class: "danger",
               type: "button",
+              "data-k": `remove-${index}`,
               onClick: () => {
-                state.saved = state.saved.filter((item) => item.id !== note.id);
-                chrome.storage.local.set({ marginSaved: state.saved });
-                render();
+                state.saved = state.saved.filter((item) => item !== note);
+                if (hasExtensionApis()) chrome.storage.local.set({ marginSaved: state.saved });
+                render("pins");
               },
             },
             "Remove",
           ),
         ),
-        el("p", { class: "note-text" }, note.text),
-        note.url ? el("a", { class: "source", href: note.url, target: "_blank", rel: "noreferrer" }, "Open page") : null,
+        el("p", { class: "note-text", lang: scriptOf(note.text || "") }, note.text),
+        note.url ? newTab(note.url, "source", "Open page") : null,
         el(
           "button",
           {
             class: "ghost",
             type: "button",
+            "data-k": `again-${index}`,
             onClick: () => {
               state.showSaved = false;
               show({ text: note.text, page: { title: note.title, url: note.url }, ts: Date.now() });
@@ -468,95 +669,185 @@ function savedView() {
         ),
       ),
     );
-  }
-  return el("div", { class: "scroll" }, ...kids);
+  });
+  return el("main", { class: "scroll" }, ...kids);
 }
 
 function exportNotes() {
-  const md = state.saved
-    .map((note) => `> ${note.text}\n\n— ${note.title || "Untitled"}\n${note.url || ""}\n`)
-    .join("\n");
-  const url = URL.createObjectURL(new Blob([md], { type: "text/markdown" }));
+  const url = URL.createObjectURL(new Blob([notesToMarkdown(state.saved)], { type: "text/markdown" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = "margin-notes.md";
+  document.body.appendChild(link);
   link.click();
-  URL.revokeObjectURL(url);
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-let activeTs = 0;
+function rememberCache(text, result) {
+  if (!hasResult(result)) return;
+  cache.set(text, { at: Date.now(), result });
+  while (cache.size > 20) cache.delete(cache.keys().next().value);
+}
 
 async function show(payload) {
   if (payload?.ts && payload.ts === activeTs) return;
   activeTs = payload?.ts || Date.now();
+  const token = ++generation;
+  lookupAbort?.abort();
+  trAbort?.abort();
+  explainAbort?.abort();
   const text = (payload?.text || "").replace(/\s+/g, " ").trim();
   state.page = payload?.page || { title: "", url: "" };
   state.quoteOpen = false;
   state.manual = null;
+  state.trError = "";
   state.explain = null;
   state.explainError = "";
   state.showSaved = false;
   state.tab = "all";
+
   if (!text) {
-    state.text = "";
-    state.result = null;
     state.loading = false;
+    state.pending = { dictionary: false, wiki: false, web: false, translation: false };
     render();
+    announce(state.text ? "No selection on this page. Showing the last lookup." : "Select some text, then use the shortcut.");
     return;
   }
+
   state.text = text;
-  state.history = [text, ...state.history.filter((item) => item !== text)].slice(0, 12);
-  chrome.storage.session.set({ marginHistory: state.history });
+  state.history = normalizeHistory([{ text, page: state.page }, ...state.history.filter((item) => item.text !== text)]);
+  if (hasExtensionApis()) chrome.storage.session.set({ marginHistory: state.history }).catch(() => {});
+
+  if (payload.fresh === false) {
+    const hit = cache.get(text);
+    if (hit && Date.now() - hit.at < CACHE_MS) {
+      state.result = hit.result;
+      state.loading = false;
+      state.error = "";
+      state.pending = { dictionary: false, wiki: false, web: false, translation: false };
+      render("quote", { resetScroll: true });
+      announce(summary(hit.result));
+      return;
+    }
+  }
+
+  const plan = planLookup(text);
+  state.pending = {
+    dictionary: plan.dictionary,
+    wiki: plan.wiki,
+    web: plan.web,
+    translation: plan.translation,
+  };
   state.loading = true;
   state.error = "";
   state.result = null;
-  render();
+  lookupAbort = new AbortController();
+  render("quote", { resetScroll: true });
+  announce("Looking that up.");
+
   try {
-    state.result = await gather(text);
-    const empty =
-      !state.result.dictionary &&
-      !state.result.wiki &&
-      !state.result.web.length &&
-      !state.result.abstract &&
-      !state.result.translation;
-    if (empty) state.error = "Those sources didn't answer. Try a shorter selection.";
-  } catch {
+    const result = await gather(text, {
+      signal: lookupAbort.signal,
+      onPartial: (partial, section) => {
+        if (token !== generation) return;
+        state.result = partial;
+        state.loading = false;
+        if (section && Object.prototype.hasOwnProperty.call(state.pending, section)) state.pending[section] = false;
+        render();
+      },
+    });
+    if (token !== generation) return;
+    state.result = result;
+    state.pending = { dictionary: false, wiki: false, web: false, translation: false };
+    if (!hasResult(result)) state.error = "Those sources didn't answer. Try a shorter selection.";
+    else {
+      state.error = "";
+      rememberCache(text, result);
+    }
+  } catch (error) {
+    if (token !== generation || error?.name === "AbortError") return;
     state.error = "Those sources didn't answer. Try again in a moment.";
   } finally {
-    state.loading = false;
-    render();
+    if (token === generation) {
+      state.loading = false;
+      state.pending = { dictionary: false, wiki: false, web: false, translation: false };
+      render();
+      if (state.result || state.error) announce(state.error || summary(state.result));
+    }
   }
 }
 
-chrome.runtime.onMessage.addListener((message) => {
-  if (message?.type === "show") show(message.payload);
+document.addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const target = event.target;
+  if (target && target.closest && target.closest("input, textarea")) return;
+  if (event.key === "Escape") {
+    if (state.quoteOpen) {
+      state.quoteOpen = false;
+      render("quote-more");
+      event.preventDefault();
+    } else if (state.showSaved) {
+      state.showSaved = false;
+      render("pins");
+      event.preventDefault();
+    }
+    return;
+  }
+  const tab = target && target.closest ? target.closest("[role='tab']") : null;
+  if (!tab || !app.contains(tab)) return;
+  const tabs = [...app.querySelectorAll("[role='tab']")];
+  const index = tabs.indexOf(tab);
+  if (index < 0) return;
+  let next = index;
+  if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = tabs.length - 1;
+  else return;
+  event.preventDefault();
+  tabs[next].click();
 });
 
-chrome.storage.session.onChanged.addListener((changes) => {
-  const next = changes.pendingLookup?.newValue;
-  if (next && next.text !== state.text) show(next);
-});
+if (hasExtensionApis()) {
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type === "show") show(message.payload);
+  });
+
+  chrome.storage.session.onChanged.addListener((changes) => {
+    const next = changes.pendingLookup?.newValue;
+    if (next && next.ts !== activeTs) show(next);
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.marginExplain) {
+      state.explainConfig = changes.marginExplain.newValue || null;
+      render();
+    }
+    if (area === "local" && changes.marginSaved && Array.isArray(changes.marginSaved.newValue)) {
+      state.saved = changes.marginSaved.newValue;
+      render();
+    }
+  });
+}
 
 async function boot() {
+  if (!hasExtensionApis()) {
+    render();
+    return;
+  }
   const [local, session, commands] = await Promise.all([
     chrome.storage.local.get(["marginSaved", "marginExplain"]),
     chrome.storage.session.get(["pendingLookup", "marginHistory"]),
     chrome.commands.getAll(),
   ]);
-  state.saved = local.marginSaved || [];
+  state.saved = Array.isArray(local.marginSaved) ? local.marginSaved : [];
   state.explainConfig = local.marginExplain || null;
-  state.history = session.marginHistory || [];
+  state.history = normalizeHistory(session.marginHistory || []);
   const command = commands.find((item) => item.name === "lookup-selection");
   if (command?.shortcut) state.shortcut = command.shortcut;
   render();
   if (session.pendingLookup) show(session.pendingLookup);
 }
-
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.marginExplain) {
-    state.explainConfig = changes.marginExplain.newValue || null;
-    render();
-  }
-});
 
 boot();
